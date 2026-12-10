@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AAC Context Agent</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0;
+         background: #f4f6fb; color: #1c2333; }
+  header { background: #274690; color: #fff; padding: 14px 20px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 13px; opacity: .85; }
+  main { max-width: 860px; margin: 0 auto; padding: 18px 16px 40px; }
+  .pickers { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 6px; }
+  .pickers label { font-size: 13px; font-weight: 600; display: block; margin-bottom: 4px; }
+  select { font-size: 16px; padding: 8px; border-radius: 8px; border: 1px solid #b9c2d8;
+           background: #fff; min-width: 210px; }
+  #people { font-size: 13px; color: #445; margin: 2px 0 14px; }
+  #board { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .phrase { border: 2px solid var(--topic, #274690); border-top-width: 8px;
+            background: #fff; border-radius: 14px; min-height: 104px;
+            padding: 14px 12px 10px; cursor: pointer; text-align: left;
+            transition: transform .05s ease, background .15s ease; }
+  .phrase:active { transform: scale(.97); }
+  .phrase:hover { background: #eef2ff; }
+  .phrase:focus-visible, select:focus-visible { outline: 3px solid #f2b705; outline-offset: 2px; }
+  .phrase .rank { font-size: 11px; font-weight: 700; letter-spacing: .04em;
+                  color: var(--topic, #274690); display: block; margin-bottom: 4px; }
+  .phrase .text { font-size: 20px; font-weight: 650; display: block; line-height: 1.25; }
+  .phrase .meta { font-size: 11.5px; color: #5a6480;
+                  display: block; margin-top: 8px; }
+  .phrase.top { background: #274690; color: #fff; }
+  .phrase.top .meta { color: #cdd8ff; }
+  .phrase.top .rank { color: #ffd75e; }
+  @media (prefers-reduced-motion: reduce) { .phrase { transition: none; } }
+  #spoken { min-height: 26px; font-size: 17px; margin: 14px 0 4px; }
+  #spoken b { color: #274690; }
+  footer { font-size: 12px; color: #778; max-width: 860px; margin: 0 auto; padding: 0 16px 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AAC Context Agent</h1>
+  <p>The phrase board changes with context — because a communication user's world is a graph.</p>
+</header>
+<main>
+  <div class="pickers">
+    <div>
+      <label for="place">Where am I?</label>
+      <select id="place"></select>
+    </div>
+    <div>
+      <label for="routine">What are we doing?</label>
+      <select id="routine"></select>
+    </div>
+  </div>
+  <div id="people"></div>
+  <div id="spoken" aria-live="polite"></div>
+  <div id="board"></div>
+</main>
+<footer>
+  Pick a place and a routine: the agent walks the Relate graph from that routine and ranks
+  phrases by graph distance + learned use. Tap a phrase to speak it — every tap is written
+  back into the graph, so the board learns. Fictional demo data only.
+</footer>
+<script>
+const placeSel = document.getElementById('place');
+const routineSel = document.getElementById('routine');
+const boardEl = document.getElementById('board');
+const peopleEl = document.getElementById('people');
+const spokenEl = document.getElementById('spoken');
+let places = [];
+
+async function loadContexts() {
+  const res = await fetch('/api/contexts');
+  places = (await res.json()).places;
+  placeSel.innerHTML = places.map(p =>
+    `<option value="${p.id}">${p.name}</option>`).join('');
+  syncRoutines();
+}
+
+function syncRoutines() {
+  const place = places.find(p => p.id === placeSel.value);
+  routineSel.innerHTML = place.routines.map(r =>
+    `<option value="${r.id}">${r.name}</option>`).join('');
+  peopleEl.textContent = 'Who is here: ' + place.people.join(', ');
+  loadBoard();
+}
+
+async function loadBoard() {
+  const res = await fetch('/api/board?routine=' + encodeURIComponent(routineSel.value));
+  render((await res.json()).board);
+}
+
+const TOPIC_COLORS = {
+  'Greetings': '#1b7f5a', 'Feelings': '#8e44ad', 'Needs & Help': '#c0392b',
+  'Food & Drink': '#d35400', 'Hygiene': '#2471a3', 'Time & Schedule': '#7d6608',
+  'Schoolwork': '#274690', 'Play & Social': '#148f77'
+};
+
+function render(board) {
+  boardEl.innerHTML = '';
+  board.forEach((item, i) => {
+    const btn = document.createElement('button');
+    btn.className = 'phrase' + (i < 3 ? ' top' : '');
+    btn.style.setProperty('--topic', TOPIC_COLORS[item.topic] || '#274690');
+    btn.setAttribute('aria-label', `Say: ${item.text}`);
+    btn.innerHTML = `<span class="rank">#${i + 1} · score ${item.score}</span>
+      <span class="text"></span>
+      <span class="meta">${item.topic} · used ${item.uses}× · ${item.via}</span>`;
+    btn.querySelector('.text').textContent = item.text;
+    btn.onclick = () => tap(item);
+    boardEl.appendChild(btn);
+  });
+}
+
+async function tap(item) {
+  if ('speechSynthesis' in window) {
+    speechSynthesis.cancel();
+    speechSynthesis.speak(new SpeechSynthesisUtterance(item.text));
+  }
+  spokenEl.innerHTML = 'Speaking: <b></b>';
+  spokenEl.querySelector('b').textContent = item.text;
+  const res = await fetch('/api/use', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({phrase: item.id, routine: routineSel.value})
+  });
+  render((await res.json()).board);  // re-ranked: the board learned
+}
+
+placeSel.onchange = syncRoutines;
+routineSel.onchange = loadBoard;
+loadContexts();
+</script>
+</body>
+</html>
